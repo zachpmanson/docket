@@ -100,6 +100,9 @@ func TestReceiptPermissionExample(t *testing.T) {
 			}
 		}
 	}
+	if err := cfg.CheckPermission("default", "mail.label-create", noEnv); err == nil {
+		t.Error("mail.label granted mail.label-create")
+	}
 }
 
 func writeTestConfig(t *testing.T, contents string) string {

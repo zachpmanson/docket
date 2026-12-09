@@ -23,7 +23,7 @@ type operation struct {
 
 var operations = map[string]operation{
 	"mail.search": {}, "mail.list": {}, "mail.read": {}, "mail.thread": {}, "mail.attachment": {},
-	"mail.send": {write: true}, "mail.reply": {write: true}, "mail.label": {write: true},
+	"mail.send": {write: true}, "mail.reply": {write: true}, "mail.label": {write: true}, "mail.label-create": {write: true},
 	"cal.list": {}, "cal.search": {}, "cal.agenda": {}, "cal.show": {}, "cal.freebusy": {}, "cal.find-slot": {},
 	"cal.create": {write: true}, "cal.update": {write: true}, "cal.delete": {write: true},
 	"auth.whoami": {}, "auth.accounts": {},

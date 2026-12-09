@@ -38,6 +38,7 @@ scopes = [
 # "mail.attachment" = false
 # [permissions.accounts.default]
 # "mail.label" = true
+# "mail.label-create" = true
 # "mail.send" = false
 # "mail.reply" = false
 # "cal.create" = true

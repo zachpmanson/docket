@@ -216,7 +216,7 @@ func TestAuthAliasesAndAccountListPreflight(t *testing.T) {
 }
 
 func TestWriteGateConfirmationAndDryRunAllWrites(t *testing.T) {
-	for _, operation := range []string{"mail.send", "mail.reply", "mail.label", "cal.create", "cal.update", "cal.delete"} {
+	for _, operation := range []string{"mail.send", "mail.reply", "mail.label", "mail.label-create", "cal.create", "cal.update", "cal.delete"} {
 		t.Run(operation, func(t *testing.T) {
 			permissionSetup(t, fmt.Sprintf("[permissions.accounts.default]\n%q = true\n", operation))
 			parts := strings.SplitN(operation, ".", 2)
@@ -336,5 +336,128 @@ func TestCalendarOwnershipStillWinsOverOperationGrant(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// routeGmailTo points every Gmail API connection at handler for the test.
+func routeGmailTo(t *testing.T, handler http.HandlerFunc) {
+	t.Helper()
+	server := httptest.NewTLSServer(handler)
+	t.Cleanup(server.Close)
+	old := http.DefaultTransport
+	t.Cleanup(func() { http.DefaultTransport = old })
+	transport := server.Client().Transport.(*http.Transport).Clone()
+	transport.TLSClientConfig.ServerName = "example.com" // httptest certificate
+	transport.DialContext = func(ctx context.Context, _, _ string) (net.Conn, error) {
+		return (&net.Dialer{}).DialContext(ctx, "tcp", server.Listener.Addr().String())
+	}
+	http.DefaultTransport = transport
+}
+
+// A grant to apply labels must not let an agent create new ones, and a
+// missing grant denies like every other mail write.
+func TestLabelCreateDeniedWithoutExplicitGrant(t *testing.T) {
+	permissionSetup(t, "[permissions.accounts.default]\n\"mail.label\" = true\n")
+	forbidNetwork(t)
+	for _, mode := range []string{"--dry-run", "--confirm"} {
+		assertDenial(t, []string{"mail", "label-create", "--account", "default", "--name", "Receipts", mode}, "default", "mail.label-create", "PERMISSION_DENIED")
+		assertDenial(t, []string{"mail", "label-create", "--account", "work", "--name", "Receipts", mode}, "work", "mail.label-create", "PERMISSION_DENIED")
+	}
+}
+
+// read_only_accounts is an upper bound: an explicit grant cannot create a
+// label on a read-only account.
+func TestLabelCreateBlockedByReadOnlyAccount(t *testing.T) {
+	permissionSetup(t, "")
+	path, err := auth.ConfigPath()
+	if err != nil {
+		t.Fatal(err)
+	}
+	config := "read_only_accounts = [\"work\"]\n[provider]\nclient_id = \"test\"\n" +
+		"[permissions.accounts.work]\n\"mail.label-create\" = true\n"
+	if err := os.WriteFile(path, []byte(config), 0600); err != nil {
+		t.Fatal(err)
+	}
+	forbidNetwork(t)
+	assertDenial(t, []string{"mail", "label-create", "--account", "work", "--name", "Receipts", "--confirm"}, "work", "mail.label-create", "WRITES_DISABLED")
+}
+
+// With the grant, creating needs --confirm, creates exactly once, and a name
+// that already exists in any letter case returns that label without a second
+// create. System label names are refused before anything is written.
+func TestAllowedLabelCreateCLI(t *testing.T) {
+	permissionSetup(t, "[permissions.accounts.default]\n\"mail.label-create\" = true\n")
+	creates := 0
+	routeGmailTo(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer default-token" {
+			t.Errorf("wrong account: %v", r.Header)
+		}
+		body := `{"labels":[{"id":"INBOX","name":"INBOX","type":"system"},{"id":"Label_1","name":"Payslips","type":"user"}]}`
+		switch {
+		case r.Method == "GET" && strings.HasSuffix(r.URL.Path, "/labels"):
+		case r.Method == "POST" && strings.HasSuffix(r.URL.Path, "/labels"):
+			creates++
+			var req struct{ Name string }
+			if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.Name != "Receipts" {
+				t.Errorf("create request name %q, err %v", req.Name, err)
+			}
+			body = `{"id":"Label_2","name":"Receipts","type":"user"}`
+		default:
+			t.Errorf("unexpected request %s %s", r.Method, r.URL)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, body)
+	})
+	runJSON := func(args ...string) (out.Envelope, int) {
+		t.Helper()
+		output, code := captureStdout(t, func() int {
+			return run(append([]string{"mail", "label-create", "--account", "default"}, args...))
+		})
+		var env out.Envelope
+		if err := json.Unmarshal([]byte(output), &env); err != nil {
+			t.Fatalf("invalid JSON: %s %v", output, err)
+		}
+		return env, code
+	}
+	data := func(env out.Envelope) map[string]any {
+		t.Helper()
+		m, ok := env.Data.(map[string]any)
+		if !ok {
+			t.Fatalf("data is %T: %v", env.Data, env.Data)
+		}
+		return m
+	}
+
+	env, code := runJSON("--name", "Receipts")
+	if code != out.ExitConfirmMissing || env.Error == nil || env.Error.Code != "CONFIRM_REQUIRED" ||
+		!strings.Contains(env.Error.Message, `docket mail label-create --name "Receipts" --confirm --account "default"`) {
+		t.Fatalf("no confirm: %d %+v", code, env.Error)
+	}
+	env, code = runJSON("--name", "Receipts", "--dry-run")
+	if code != 0 || !env.OK {
+		t.Fatalf("dry run: %d %+v", code, env)
+	}
+	if creates != 0 {
+		t.Fatalf("creates=%d before --confirm", creates)
+	}
+
+	env, code = runJSON("--name", "Receipts", "--confirm")
+	if got := data(env); code != 0 || !env.OK || got["name"] != "Receipts" || got["id"] != "Label_2" || got["created"] != true {
+		t.Fatalf("create: %d %+v", code, env)
+	}
+
+	env, code = runJSON("--name", "payslips", "--confirm")
+	if got := data(env); code != 0 || !env.OK || got["name"] != "Payslips" || got["id"] != "Label_1" || got["created"] != false {
+		t.Fatalf("existing: %d %+v", code, env)
+	}
+
+	for _, name := range []string{"inbox", "SPAM", "  "} {
+		env, code = runJSON("--name", name, "--confirm")
+		if code != out.ExitUsage || env.Error == nil || env.Error.Code != "USAGE_ERROR" {
+			t.Fatalf("%q: %d %+v", name, code, env)
+		}
+	}
+	if creates != 1 {
+		t.Fatalf("creates=%d want 1", creates)
 	}
 }

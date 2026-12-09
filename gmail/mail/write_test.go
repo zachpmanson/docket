@@ -646,3 +646,45 @@ func TestPrepareSendCarriesItsRecipientsAsAddresses(t *testing.T) {
 		t.Errorf("CcRecipients = %+v, want none", plan.CcRecipients)
 	}
 }
+
+func labelsFor(labels ...*gmail.Label) *LabelCache {
+	c := &LabelCache{idToName: map[string]string{}, nameToID: map[string]string{}, systemID: map[string]bool{}}
+	for _, l := range labels {
+		c.idToName[l.Id] = l.Name
+		c.nameToID[l.Name] = l.Id
+		if l.Type == "system" {
+			c.systemID[l.Id] = true
+		}
+	}
+	return c
+}
+
+// A label name already taken in any letter case resolves to that label, since
+// Gmail refuses a case-only duplicate; system names are never user labels,
+// including ones this mailbox's label list happens to omit.
+func TestPrepareLabelCreate(t *testing.T) {
+	labels := labelsFor(
+		&gmail.Label{Id: "INBOX", Name: "INBOX", Type: "system"},
+		&gmail.Label{Id: "CATEGORY_UPDATES", Name: "CATEGORY_UPDATES", Type: "system"},
+		&gmail.Label{Id: "Label_1", Name: "Receipts", Type: "user"},
+	)
+	for _, tc := range []struct {
+		name string
+		want *LabelCreatePlan
+	}{
+		{"Payslips", &LabelCreatePlan{Name: "Payslips"}},
+		{"  Payslips  ", &LabelCreatePlan{Name: "Payslips"}},
+		{"Receipts", &LabelCreatePlan{Name: "Receipts", Exists: true, ID: "Label_1"}},
+		{"RECEIPTS", &LabelCreatePlan{Name: "Receipts", Exists: true, ID: "Label_1"}},
+	} {
+		got, err := PrepareLabelCreate(labels, tc.name)
+		if err != nil || *got != *tc.want {
+			t.Errorf("%q: got %+v, %v; want %+v", tc.name, got, err, tc.want)
+		}
+	}
+	for _, name := range []string{"", "   ", "inbox", "Category_Updates", "Trash", "sent"} {
+		if got, err := PrepareLabelCreate(labels, name); err == nil {
+			t.Errorf("%q: accepted as %+v", name, got)
+		}
+	}
+}

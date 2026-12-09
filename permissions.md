@@ -78,7 +78,7 @@ character alphanumeric; case-sensitive.
 | Surface | Exact permission names | Built-in default |
 |---|---|---|
 | Mail reads | `mail.search`, `mail.list`, `mail.read`, `mail.thread`, `mail.attachment` | allow |
-| Mail writes | `mail.send`, `mail.reply`, `mail.label` | **deny** |
+| Mail writes | `mail.send`, `mail.reply`, `mail.label`, `mail.label-create` | **deny** |
 | Calendar reads | `cal.list`, `cal.search`, `cal.agenda`, `cal.show`, `cal.freebusy`, `cal.find-slot` | allow |
 | Calendar writes | `cal.create`, `cal.update`, `cal.delete` | **deny** |
 | Account inspection | `auth.whoami`, `auth.accounts` | allow |
@@ -90,7 +90,8 @@ Operation permissions cover the full command, including supporting reads (e.g.
 `mail.reply` reads the original and mailbox aliases; `cal.freebusy` reads events;
 `auth.accounts` probes identity and records verified emails). Denying `mail.read`
 does not redact message content returned by a separately allowed `mail.thread`.
-Granting one permission never grants a sibling permission.
+Granting one permission never grants a sibling permission: `mail.label` applies
+existing labels only, and creating a new label needs `mail.label-create`.
 
 ### Defaults, precedence and validation
 

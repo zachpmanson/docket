@@ -3,6 +3,7 @@ package mail
 import (
 	"context"
 	"fmt"
+	"strings"
 
 	"google.golang.org/api/gmail/v1"
 )
@@ -13,6 +14,7 @@ import (
 type LabelCache struct {
 	idToName map[string]string
 	nameToID map[string]string
+	systemID map[string]bool
 }
 
 // LoadLabels fetches the full label list for the authenticated user.
@@ -24,10 +26,14 @@ func LoadLabels(ctx context.Context, svc *gmail.Service) (*LabelCache, error) {
 	c := &LabelCache{
 		idToName: make(map[string]string, len(resp.Labels)),
 		nameToID: make(map[string]string, len(resp.Labels)),
+		systemID: make(map[string]bool),
 	}
 	for _, l := range resp.Labels {
 		c.idToName[l.Id] = l.Name
 		c.nameToID[l.Name] = l.Id
+		if l.Type == "system" {
+			c.systemID[l.Id] = true
+		}
 	}
 	return c, nil
 }
@@ -62,4 +68,18 @@ func (c *LabelCache) AllNames() []string {
 		names = append(names, name)
 	}
 	return names
+}
+
+// lookupFold finds a label by name ignoring case, since Gmail refuses a new
+// label whose name differs from an existing one only in case.
+func (c *LabelCache) lookupFold(name string) (id, canonical string, ok bool) {
+	if id, ok := c.nameToID[name]; ok {
+		return id, name, true
+	}
+	for existing, id := range c.nameToID {
+		if strings.EqualFold(existing, name) {
+			return id, existing, true
+		}
+	}
+	return "", "", false
 }

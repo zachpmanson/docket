@@ -286,6 +286,7 @@ docket mail attachment --id <gm-msgid> --part <part-id> --out <path> [--max-byte
 docket mail send    --to ... --subject ... --body-file - [--confirm]
 docket mail reply   --id <gm-msgid> --body-file - [--reply-all] [--confirm]
 docket mail label   --id <gm-msgid> --add Foo --remove INBOX [--confirm]
+docket mail label-create --name Receipts [--confirm]
 ```
 
 ### Output shape for agents
@@ -658,7 +659,7 @@ counts as set.
 | Variable | Effect |
 |---|---|
 | `DOCKET_READONLY` | Disables all mail and calendar writes. |
-| `DOCKET_MAIL_READONLY` | Disables `mail send`/`reply`/`label` only. |
+| `DOCKET_MAIL_READONLY` | Disables `mail send`/`reply`/`label`/`label-create` only. |
 | `DOCKET_CAL_READONLY` | Disables `cal create`/`update`/`delete` only. |
 | `read_only_accounts` in `~/.config/docket/config.toml` | Disables all writes for each listed account name, e.g. `read_only_accounts = ["archive"]`. |
 | `DOCKET_CAL_OWN_EVENTS_ONLY` | `cal update`/`delete` refuse anything not created via `cal create` — see §5 "Soft writes". `cal create` is unaffected. |

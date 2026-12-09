@@ -255,7 +255,7 @@ func runMail(ctx context.Context, args []string) int {
 	}
 	if len(args) < 1 {
 		return usageError("missing mail subcommand",
-			"docket mail <search|list|read|thread|attachment|send|reply|label> [flags]")
+			"docket mail <search|list|read|thread|attachment|send|reply|label|label-create> [flags]")
 	}
 	switch args[0] {
 	case "search":
@@ -274,10 +274,12 @@ func runMail(ctx context.Context, args []string) int {
 		return cmdMailReply(ctx, args[1:])
 	case "label":
 		return cmdMailLabel(ctx, args[1:])
+	case "label-create":
+		return cmdMailLabelCreate(ctx, args[1:])
 	default:
 		return usageError(
 			fmt.Sprintf("unknown mail subcommand %q", args[0]),
-			"docket mail <search|list|read|thread|attachment|send|reply|label> [flags]")
+			"docket mail <search|list|read|thread|attachment|send|reply|label|label-create> [flags]")
 	}
 }
 
@@ -995,6 +997,47 @@ func cmdMailLabel(ctx context.Context, args []string) int {
 		return failMailAPI(err)
 	}
 	return out.EmitResult(out.Result{Data: env, Verbose: verbose()})
+}
+
+// cmdMailLabelCreate creates a user label. An existing label of the same name
+// (ignoring case) is returned as is, so re-running it is safe.
+func cmdMailLabelCreate(ctx context.Context, args []string) int {
+	const usage = "docket mail label-create --name <name> [--confirm] [--dry-run]"
+	fs := newFlagSet("mail label-create")
+	name := fs.String("name", "", "name of the user label to create")
+	confirm := fs.Bool("confirm", false, "actually create the label (required)")
+	dryRun := fs.Bool("dry-run", false, "preview without creating")
+	if err := fs.Parse(args); err != nil {
+		return usageError(err.Error(), usage)
+	}
+	if fs.NArg() != 0 {
+		return usageError(fmt.Sprintf("unexpected argument %q", fs.Arg(0)), usage)
+	}
+	if strings.TrimSpace(*name) == "" {
+		return usageError("--name is required and must not be empty", usage)
+	}
+
+	svc, labels, code := mailContext(ctx)
+	if code != out.ExitOK {
+		return code
+	}
+
+	plan, err := mail.PrepareLabelCreate(labels, *name)
+	if err != nil {
+		return usageError(err.Error(), usage)
+	}
+
+	rerun := fmt.Sprintf("docket mail label-create --name %q --confirm", *name)
+	proceed, code := writeGate(ctx, *confirm, *dryRun, plan, rerun)
+	if !proceed {
+		return code
+	}
+
+	created, err := plan.Execute(ctx, svc)
+	if err != nil {
+		return failMailAPI(err)
+	}
+	return out.Emit(created)
 }
 
 // --- cal ---

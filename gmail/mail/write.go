@@ -716,3 +716,61 @@ func messageBoundary(parts ...string) (string, error) {
 		"could not find a MIME boundary that does not occur in the message: " +
 			"every candidate this builds is inside the body")
 }
+
+// systemLabelNames are Gmail's reserved label names. A user label cannot
+// take one of them in any letter case.
+var systemLabelNames = []string{
+	"INBOX", "SENT", "DRAFT", "DRAFTS", "SPAM", "TRASH", "UNREAD", "STARRED", "IMPORTANT", "CHAT",
+	"CATEGORY_PERSONAL", "CATEGORY_SOCIAL", "CATEGORY_PROMOTIONS", "CATEGORY_UPDATES", "CATEGORY_FORUMS",
+}
+
+// LabelCreatePlan is a validated request to create one user label. When a
+// label of that name already exists (ignoring case) it carries that label,
+// and Execute returns it without creating anything.
+type LabelCreatePlan struct {
+	Name   string `json:"name"`
+	Exists bool   `json:"exists"`
+	ID     string `json:"id,omitempty"`
+}
+
+// CreatedLabel is the outcome of a label create: the label that now exists,
+// and whether this call created it.
+type CreatedLabel struct {
+	Name    string `json:"name"`
+	ID      string `json:"id"`
+	Created bool   `json:"created"`
+}
+
+// PrepareLabelCreate validates name against the loaded labels without
+// modifying anything. It refuses empty names and system label names.
+func PrepareLabelCreate(labels *LabelCache, name string) (*LabelCreatePlan, error) {
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return nil, fmt.Errorf("label name must not be empty")
+	}
+	for _, reserved := range systemLabelNames {
+		if strings.EqualFold(name, reserved) {
+			return nil, fmt.Errorf("%q is a Gmail system label; only user labels can be created", name)
+		}
+	}
+	id, existing, ok := labels.lookupFold(name)
+	if !ok {
+		return &LabelCreatePlan{Name: name}, nil
+	}
+	if labels.systemID[id] {
+		return nil, fmt.Errorf("%q is a Gmail system label; only user labels can be created", existing)
+	}
+	return &LabelCreatePlan{Name: existing, Exists: true, ID: id}, nil
+}
+
+// Execute creates the label, or returns the existing one unchanged.
+func (p *LabelCreatePlan) Execute(ctx context.Context, svc *gmail.Service) (*CreatedLabel, error) {
+	if p.Exists {
+		return &CreatedLabel{Name: p.Name, ID: p.ID}, nil
+	}
+	label, err := svc.Users.Labels.Create(meUser, &gmail.Label{Name: p.Name}).Context(ctx).Do()
+	if err != nil {
+		return nil, fmt.Errorf("creating label %q: %w", p.Name, err)
+	}
+	return &CreatedLabel{Name: label.Name, ID: label.Id, Created: true}, nil
+}
