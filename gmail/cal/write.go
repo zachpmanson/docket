@@ -367,10 +367,19 @@ func excludeOccurrence(calObj *ical.Calendar, uid string, occStart time.Time, lo
 			uid, occStart.Format(time.RFC3339))
 	}
 
+	// Google ignores an EXDATE whose form differs from DTSTART's, so it
+	// carries DTSTART's TZID when there is one.
 	exdate := ical.NewProp(ical.PropExceptionDates)
-	if isAllDay(me) {
+	switch tzid := master.Props.Get(ical.PropDateTimeStart).Params.Get(ical.PropTimezoneID); {
+	case isAllDay(me):
 		exdate.SetDate(occStart)
-	} else {
+	case tzid != "":
+		tz, err := time.LoadLocation(tzid)
+		if err != nil {
+			return fmt.Errorf("loading DTSTART timezone %q for event %q: %w", tzid, uid, err)
+		}
+		exdate.SetDateTime(occStart.In(tz))
+	default:
 		exdate.SetDateTime(occStart.UTC())
 	}
 	master.Props.Add(exdate)

@@ -76,6 +76,11 @@ func TestExcludeOccurrenceRemovesOnlyThatDay(t *testing.T) {
 	if got := len(cal.Events()); got != 1 {
 		t.Fatalf("the 22 Dec override should be dropped, leaving 1 VEVENT; got %d", got)
 	}
+	for _, exdate := range cal.Events()[0].Props[ical.PropExceptionDates] {
+		if tzid := exdate.Params.Get(ical.PropTimezoneID); tzid != "Australia/Melbourne" || !strings.HasSuffix(exdate.Value, "T090000") {
+			t.Fatalf("EXDATE should match DTSTART's TZID and local time, as Google requires; got TZID=%q value=%q", tzid, exdate.Value)
+		}
+	}
 }
 
 // TestExcludeOccurrenceRefusesATimeOffTheSeries refuses an id whose time
