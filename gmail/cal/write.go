@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 
@@ -342,7 +343,10 @@ type DeletePlan struct {
 	path       string
 	// calObj is set only for an occurrence delete: the series rewritten
 	// with that occurrence excluded, to PUT back instead of removing.
-	calObj *ical.Calendar
+	calObj   *ical.Calendar
+	uid      string
+	occStart time.Time
+	loc      *time.Location
 }
 
 // excludeOccurrence removes the single occurrence of uid's series starting
@@ -367,8 +371,7 @@ func excludeOccurrence(calObj *ical.Calendar, uid string, occStart time.Time, lo
 			uid, occStart.Format(time.RFC3339))
 	}
 
-	// Google ignores an EXDATE whose form differs from DTSTART's, so it
-	// carries DTSTART's TZID when there is one.
+	// Written in DTSTART's timezone, the form Google itself stores.
 	exdate := ical.NewProp(ical.PropExceptionDates)
 	switch tzid := master.Props.Get(ical.PropDateTimeStart).Params.Get(ical.PropTimezoneID); {
 	case isAllDay(me):
@@ -384,6 +387,16 @@ func excludeOccurrence(calObj *ical.Calendar, uid string, occStart time.Time, lo
 	}
 	master.Props.Add(exdate)
 	master.Props.SetDateTime(ical.PropDateTimeStamp, time.Now().UTC())
+	// Google silently drops a PUT to an event it created unless SEQUENCE rises.
+	seq := 0
+	if p := master.Props.Get(ical.PropSequence); p != nil {
+		if n, err := p.Int(); err == nil {
+			seq = n
+		}
+	}
+	seqProp := ical.NewProp(ical.PropSequence)
+	seqProp.Value = strconv.Itoa(seq + 1)
+	master.Props.Set(seqProp)
 
 	kept := calObj.Children[:0]
 	for _, child := range calObj.Children {
@@ -448,6 +461,7 @@ func PrepareDelete(ctx context.Context, client *caldav.Client, calendarID, id st
 		}
 		plan.Occurrence = true
 		plan.calObj = obj.Data
+		plan.uid, plan.occStart, plan.loc = uid, occStart, loc
 	} else if master.Props.Get(ical.PropRecurrenceRule) != nil {
 		plan.Warning = "this event recurs — deleting it removes the entire series, not a single " +
 			"occurrence (pass --occurrence to delete only this one)"
@@ -462,10 +476,32 @@ func (p *DeletePlan) Execute(ctx context.Context, client *caldav.Client) error {
 		if _, err := client.PutCalendarObject(ctx, p.path, p.calObj); err != nil {
 			return fmt.Errorf("deleting occurrence on calendar %q: %w", p.calendarID, err)
 		}
-		return nil
+		return p.verifyOccurrenceGone(ctx, client)
 	}
 	if err := client.RemoveAll(ctx, p.path); err != nil {
 		return fmt.Errorf("deleting event on calendar %q: %w", p.calendarID, err)
+	}
+	return nil
+}
+
+// verifyOccurrenceGone re-reads the series after an occurrence delete,
+// because Google can accept a PUT without applying it.
+func (p *DeletePlan) verifyOccurrenceGone(ctx context.Context, client *caldav.Client) error {
+	obj, err := client.GetCalendarObject(ctx, p.path)
+	if err != nil {
+		return fmt.Errorf("re-reading event after deleting occurrence: %w", err)
+	}
+	master, err := findMasterComponent(obj.Data, p.uid)
+	if err != nil {
+		return err
+	}
+	set, err := (&ical.Event{Component: master}).RecurrenceSet(p.loc)
+	if err != nil {
+		return fmt.Errorf("expanding recurrence after deleting occurrence: %w", err)
+	}
+	if set != nil && len(set.Between(p.occStart, p.occStart, true)) > 0 {
+		return fmt.Errorf("calendar %q accepted the write but still has the occurrence at %s",
+			p.calendarID, p.occStart.Format(time.RFC3339))
 	}
 	return nil
 }

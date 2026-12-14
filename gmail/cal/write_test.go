@@ -78,8 +78,11 @@ func TestExcludeOccurrenceRemovesOnlyThatDay(t *testing.T) {
 	}
 	for _, exdate := range cal.Events()[0].Props[ical.PropExceptionDates] {
 		if tzid := exdate.Params.Get(ical.PropTimezoneID); tzid != "Australia/Melbourne" || !strings.HasSuffix(exdate.Value, "T090000") {
-			t.Fatalf("EXDATE should match DTSTART's TZID and local time, as Google requires; got TZID=%q value=%q", tzid, exdate.Value)
+			t.Fatalf("EXDATE should match DTSTART's TZID and local time; got TZID=%q value=%q", tzid, exdate.Value)
 		}
+	}
+	if seq, _ := cal.Events()[0].Props.Get(ical.PropSequence).Int(); seq != 2 {
+		t.Fatalf("SEQUENCE should rise once per excluded occurrence, so Google applies the write; got %d", seq)
 	}
 }
 
