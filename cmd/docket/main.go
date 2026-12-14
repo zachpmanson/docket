@@ -1247,6 +1247,7 @@ func cmdCalShow(ctx context.Context, args []string) int {
 	id := fs.String("id", "", "event id, from an agenda/find-slot result")
 	calendarID := fs.String("calendar", cal.PrimaryCalendar, "calendar id")
 	tz := fs.String("tz", "", "IANA timezone, e.g. Australia/Melbourne")
+	raw := fs.Bool("raw", false, "show the stored ICS and server paths instead of the parsed event")
 	if err := fs.Parse(args); err != nil {
 		return usageError(err.Error(), "docket cal show --id <event-id> [--calendar primary] --tz <zone>")
 	}
@@ -1263,6 +1264,14 @@ func cmdCalShow(ctx context.Context, args []string) int {
 	client, calendarIDResolved, code := calContext(ctx, *calendarID)
 	if code != out.ExitOK {
 		return code
+	}
+
+	if *raw {
+		stored, err := cal.ShowRaw(ctx, client, calendarIDResolved, *id, loc)
+		if err != nil {
+			return out.Fail(out.ExitNotFound, "EVENT_NOT_FOUND", err.Error(), false)
+		}
+		return out.Emit(stored)
 	}
 
 	event, err := cal.Show(ctx, client, calendarIDResolved, *id, loc)

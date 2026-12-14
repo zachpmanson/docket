@@ -29,6 +29,24 @@ const recurrenceQueryPad = 7 * 24 * time.Hour
 // next occurrence falls just past the window (see recurrenceQueryPad);
 // callers must still expand/trim to [timeMin, timeMax] themselves.
 func queryEvents(ctx context.Context, client *caldav.Client, calendarID string, timeMin, timeMax time.Time) ([]ical.Event, error) {
+	objs, err := queryObjects(ctx, client, calendarID, timeMin, timeMax)
+	if err != nil {
+		return nil, err
+	}
+
+	var events []ical.Event
+	for _, obj := range objs {
+		if obj.Data == nil {
+			continue
+		}
+		events = append(events, obj.Data.Events()...)
+	}
+	return events, nil
+}
+
+// queryObjects is queryEvents without unpacking, keeping each object's
+// server path.
+func queryObjects(ctx context.Context, client *caldav.Client, calendarID string, timeMin, timeMax time.Time) ([]caldav.CalendarObject, error) {
 	query := &caldav.CalendarQuery{
 		CompRequest: caldav.CalendarCompRequest{
 			Name:     "VCALENDAR",
@@ -53,13 +71,5 @@ func queryEvents(ctx context.Context, client *caldav.Client, calendarID string, 
 			"querying calendar %q: %w (calendar ids other than \"primary\" must be the exact "+
 				"email address or id Google Calendar uses for that calendar)", calendarID, err)
 	}
-
-	var events []ical.Event
-	for _, obj := range objs {
-		if obj.Data == nil {
-			continue
-		}
-		events = append(events, obj.Data.Events()...)
-	}
-	return events, nil
+	return objs, nil
 }
