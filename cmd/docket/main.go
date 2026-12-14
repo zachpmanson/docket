@@ -1582,12 +1582,13 @@ func cmdCalDelete(ctx context.Context, args []string) int {
 	tz := fs.String("tz", "", "IANA timezone, e.g. Australia/Melbourne")
 	confirm := fs.Bool("confirm", false, "actually delete (required)")
 	dryRun := fs.Bool("dry-run", false, "preview without deleting")
+	occurrence := fs.Bool("occurrence", false, "delete only this occurrence of a recurring event, not the whole series")
 	if err := fs.Parse(args); err != nil {
-		return usageError(err.Error(), "docket cal delete --id <event-id> --tz <zone> [--confirm]")
+		return usageError(err.Error(), "docket cal delete --id <event-id> --tz <zone> [--occurrence] [--confirm]")
 	}
 	if *id == "" {
 		return usageError("--id is required and must not be empty",
-			"docket cal delete --id <event-id> --tz <zone> [--confirm]")
+			"docket cal delete --id <event-id> --tz <zone> [--occurrence] [--confirm]")
 	}
 	loc, code := requireTZ(*tz, "docket cal delete --id <event-id>")
 	if code != out.ExitOK {
@@ -1599,7 +1600,7 @@ func cmdCalDelete(ctx context.Context, args []string) int {
 		return code
 	}
 
-	plan, err := cal.PrepareDelete(ctx, client, calendarIDResolved, *id, loc, calOwnEventsOnly())
+	plan, err := cal.PrepareDelete(ctx, client, calendarIDResolved, *id, loc, calOwnEventsOnly(), *occurrence)
 	if err != nil {
 		if errors.Is(err, cal.ErrNotOwned) {
 			return out.Fail(out.ExitConfirmMissing, "NOT_OWNED", err.Error(), false)
@@ -1608,6 +1609,9 @@ func cmdCalDelete(ctx context.Context, args []string) int {
 	}
 
 	rerun := fmt.Sprintf("docket cal delete --id %s --calendar %s --tz %s --confirm", *id, *calendarID, *tz)
+	if *occurrence {
+		rerun += " --occurrence"
+	}
 	proceed, code := writeGate(ctx, *confirm, *dryRun, plan, rerun)
 	if !proceed {
 		return code
@@ -1616,5 +1620,9 @@ func cmdCalDelete(ctx context.Context, args []string) int {
 	if err := plan.Execute(ctx, client); err != nil {
 		return out.Fail(out.ExitError, "CALENDAR_API_ERROR", err.Error(), true)
 	}
-	return out.Emit(map[string]any{"status": "deleted", "id": *id, "summary": plan.Summary})
+	status := "deleted"
+	if *occurrence {
+		status = "occurrence_deleted"
+	}
+	return out.Emit(map[string]any{"status": status, "id": *id, "summary": plan.Summary})
 }

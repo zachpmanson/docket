@@ -336,18 +336,71 @@ type DeletePlan struct {
 	Start    string `json:"start"`
 	Warning  string `json:"warning,omitempty"`
 
+	Occurrence bool `json:"occurrence_only,omitempty"`
+
 	calendarID string
 	path       string
+	// calObj is set only for an occurrence delete: the series rewritten
+	// with that occurrence excluded, to PUT back instead of removing.
+	calObj *ical.Calendar
+}
+
+// excludeOccurrence removes the single occurrence of uid's series starting
+// at occStart: it adds an EXDATE to the master and drops any modified copy
+// (RECURRENCE-ID override) of that occurrence. The rest of the series is
+// untouched.
+func excludeOccurrence(calObj *ical.Calendar, uid string, occStart time.Time, loc *time.Location) error {
+	master, err := findMasterComponent(calObj, uid)
+	if err != nil {
+		return err
+	}
+	me := &ical.Event{Component: master}
+	set, err := me.RecurrenceSet(loc)
+	if err != nil {
+		return fmt.Errorf("expanding recurrence for event %q: %w", uid, err)
+	}
+	if set == nil {
+		return fmt.Errorf("event %q doesn't recur — delete it without --occurrence", uid)
+	}
+	if len(set.Between(occStart, occStart, true)) == 0 {
+		return fmt.Errorf("the series %q has no occurrence starting %s — re-run `cal agenda` to get current ids",
+			uid, occStart.Format(time.RFC3339))
+	}
+
+	exdate := ical.NewProp(ical.PropExceptionDates)
+	if isAllDay(me) {
+		exdate.SetDate(occStart)
+	} else {
+		exdate.SetDateTime(occStart.UTC())
+	}
+	master.Props.Add(exdate)
+	master.Props.SetDateTime(ical.PropDateTimeStamp, time.Now().UTC())
+
+	kept := calObj.Children[:0]
+	for _, child := range calObj.Children {
+		if child.Name == ical.CompEvent {
+			childUID, _ := child.Props.Text(ical.PropUID)
+			if rid := child.Props.Get(ical.PropRecurrenceID); childUID == uid && rid != nil {
+				if t, err := rid.DateTime(loc); err == nil && t.Equal(occStart) {
+					continue
+				}
+			}
+		}
+		kept = append(kept, child)
+	}
+	calObj.Children = kept
+	return nil
 }
 
 // PrepareDelete fetches the event named by id so its summary can be shown
 // in a --dry-run preview or confirmation, without deleting anything.
-// Deleting a recurring event's id removes the entire series, not just that
-// occurrence — see docket-design.md §5's known limitations; Warning is set
-// when this applies. If restrictToOwn is true, only events docket itself
-// created (marked via ownedMarker, see docket-design.md §5's "soft write"
-// mode) can be deleted — anything else is refused.
-func PrepareDelete(ctx context.Context, client *caldav.Client, calendarID, id string, loc *time.Location, restrictToOwn bool) (*DeletePlan, error) {
+// With occurrence false, deleting a recurring event's id removes the entire
+// series; Warning is set when this applies. With occurrence true, only the
+// one occurrence the id names is removed (see excludeOccurrence). If
+// restrictToOwn is true, only events docket itself created (marked via
+// ownedMarker, see docket-design.md §5's "soft write" mode) can be deleted
+// — anything else is refused.
+func PrepareDelete(ctx context.Context, client *caldav.Client, calendarID, id string, loc *time.Location, restrictToOwn, occurrence bool) (*DeletePlan, error) {
 	uid, occStart, err := parseEventID(id, loc)
 	if err != nil {
 		return nil, err
@@ -380,14 +433,28 @@ func PrepareDelete(ctx context.Context, client *caldav.Client, calendarID, id st
 		ID: id, Calendar: calendarID, Summary: summary, Start: occStart.Format(time.RFC3339),
 		calendarID: calendarID, path: path,
 	}
-	if master.Props.Get(ical.PropRecurrenceRule) != nil {
-		plan.Warning = "this event recurs — deleting it removes the entire series, not a single occurrence"
+	if occurrence {
+		if err := excludeOccurrence(obj.Data, uid, occStart, loc); err != nil {
+			return nil, err
+		}
+		plan.Occurrence = true
+		plan.calObj = obj.Data
+	} else if master.Props.Get(ical.PropRecurrenceRule) != nil {
+		plan.Warning = "this event recurs — deleting it removes the entire series, not a single " +
+			"occurrence (pass --occurrence to delete only this one)"
 	}
 	return plan, nil
 }
 
-// Execute deletes the prepared event.
+// Execute deletes the prepared event, or for an occurrence delete writes
+// the series back without that occurrence.
 func (p *DeletePlan) Execute(ctx context.Context, client *caldav.Client) error {
+	if p.calObj != nil {
+		if _, err := client.PutCalendarObject(ctx, p.path, p.calObj); err != nil {
+			return fmt.Errorf("deleting occurrence on calendar %q: %w", p.calendarID, err)
+		}
+		return nil
+	}
 	if err := client.RemoveAll(ctx, p.path); err != nil {
 		return fmt.Errorf("deleting event on calendar %q: %w", p.calendarID, err)
 	}

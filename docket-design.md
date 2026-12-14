@@ -497,8 +497,12 @@ docket cal find-slot --duration 45m --within 5d --hours 09:00-17:00 --tz Austral
 docket cal create    --summary ... --start ... --duration ... [--attendees ...] [--rrule ...] [--confirm]
 docket cal create    --summary ... --start YYYY-MM-DD --end YYYY-MM-DD --all-day [--attendees ...] [--confirm]
 docket cal update    --id <event-id> [--start ...] [--confirm]
-docket cal delete    --id <event-id> [--confirm]
+docket cal delete    --id <event-id> [--occurrence] [--confirm]
 ```
+
+`cal delete` on a recurring event removes the whole series. With `--occurrence` it removes
+only the occurrence the id names: the series gets an `EXDATE` for it, and any modified copy
+of that occurrence is dropped. `cal update` still always changes the whole series.
 
 `docket [--account <name>] cal list` returns discovered collections as an array of
 `{id, name}` in the normal envelope (or ID/NAME terminal columns), including shared,
