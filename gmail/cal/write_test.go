@@ -73,8 +73,10 @@ func TestExcludeOccurrenceRemovesOnlyThatDay(t *testing.T) {
 	if strings.Join(after, ",") != "2026-12-23T09:00:00+11:00" {
 		t.Fatalf("after: got %v, want only 23 Dec", after)
 	}
-	if got := len(cal.Events()); got != 1 {
-		t.Fatalf("the 22 Dec override should be dropped, leaving 1 VEVENT; got %d", got)
+	for _, e := range cal.Events()[1:] {
+		if status, _ := e.Status(); status != ical.EventCancelled {
+			t.Fatalf("every override left should be a cancelled copy; got status %q", status)
+		}
 	}
 	for _, exdate := range cal.Events()[0].Props[ical.PropExceptionDates] {
 		if tzid := exdate.Params.Get(ical.PropTimezoneID); tzid != "Australia/Melbourne" || !strings.HasSuffix(exdate.Value, "T090000") {
@@ -83,6 +85,30 @@ func TestExcludeOccurrenceRemovesOnlyThatDay(t *testing.T) {
 	}
 	if seq, _ := cal.Events()[0].Props.Get(ical.PropSequence).Int(); seq != 2 {
 		t.Fatalf("SEQUENCE should rise once per excluded occurrence, so Google applies the write; got %d", seq)
+	}
+}
+
+// TestExcludeOccurrenceSurvivesGoogleStrippingTheExdate keeps the day
+// deleted when the server drops the new EXDATE, as Google does for events
+// it created, because the cancelled override remains.
+func TestExcludeOccurrenceSurvivesGoogleStrippingTheExdate(t *testing.T) {
+	loc, _ := time.LoadLocation("Australia/Melbourne")
+	cal, err := ical.NewDecoder(strings.NewReader(weekdaySeries)).Decode()
+	if err != nil {
+		t.Fatal(err)
+	}
+	occ := time.Date(2026, 12, 21, 9, 0, 0, 0, loc)
+	if err := excludeOccurrence(cal, "work@google.com", occ, loc); err != nil {
+		t.Fatal(err)
+	}
+	cal.Events()[0].Props.Del(ical.PropExceptionDates)
+
+	days := occurrenceDays(t, cal, loc)
+	if strings.Join(days, ",") != "2026-12-22T11:00:00+11:00,2026-12-23T09:00:00+11:00" {
+		t.Fatalf("got %v, want 21 Dec gone and 22-23 Dec kept", days)
+	}
+	if gone, err := occurrenceGone(cal, "work@google.com", occ, loc); err != nil || !gone {
+		t.Fatalf("occurrenceGone = %v, %v; want true", gone, err)
 	}
 }
 

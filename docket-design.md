@@ -501,8 +501,10 @@ docket cal delete    --id <event-id> [--occurrence] [--confirm]
 ```
 
 `cal delete` on a recurring event removes the whole series. With `--occurrence` it removes
-only the occurrence the id names: the series gets an `EXDATE` for it, and any modified copy
-of that occurrence is dropped. `cal update` still always changes the whole series.
+only the occurrence the id names: the series gets an `EXDATE` for it and a cancelled
+`RECURRENCE-ID` copy of it (Google strips a new `EXDATE` from events it created but keeps
+the cancelled copy), and `SEQUENCE` rises (Google ignores the write otherwise). docket
+re-reads the event afterwards and fails if the occurrence is still there. `cal update` still always changes the whole series.
 
 `docket [--account <name>] cal list` returns discovered collections as an array of
 `{id, name}` in the normal envelope (or ID/NAME terminal columns), including shared,

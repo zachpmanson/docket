@@ -349,10 +349,27 @@ type DeletePlan struct {
 	loc      *time.Location
 }
 
+// occurrenceProp builds a date-time property for t in the same form as the
+// series' DTSTART: a date for all-day events, else in DTSTART's TZID when it
+// has one, the form Google itself stores.
+func occurrenceProp(name string, t time.Time, allDay bool, tz *time.Location) *ical.Prop {
+	prop := ical.NewProp(name)
+	switch {
+	case allDay:
+		prop.SetDate(t)
+	case tz != nil:
+		prop.SetDateTime(t.In(tz))
+	default:
+		prop.SetDateTime(t.UTC())
+	}
+	return prop
+}
+
 // excludeOccurrence removes the single occurrence of uid's series starting
-// at occStart: it adds an EXDATE to the master and drops any modified copy
-// (RECURRENCE-ID override) of that occurrence. The rest of the series is
-// untouched.
+// at occStart. It adds an EXDATE to the master, and replaces any modified
+// copy (RECURRENCE-ID override) of that occurrence with a cancelled one:
+// Google strips a new EXDATE from an event it created but honours a
+// cancelled override. The rest of the series is untouched.
 func excludeOccurrence(calObj *ical.Calendar, uid string, occStart time.Time, loc *time.Location) error {
 	master, err := findMasterComponent(calObj, uid)
 	if err != nil {
@@ -366,27 +383,32 @@ func excludeOccurrence(calObj *ical.Calendar, uid string, occStart time.Time, lo
 	if set == nil {
 		return fmt.Errorf("event %q doesn't recur — delete it without --occurrence", uid)
 	}
-	if len(set.Between(occStart, occStart, true)) == 0 {
+	if gone, err := occurrenceGone(calObj, uid, occStart, loc); err != nil {
+		return err
+	} else if gone {
 		return fmt.Errorf("the series %q has no occurrence starting %s — re-run `cal agenda` to get current ids",
 			uid, occStart.Format(time.RFC3339))
 	}
 
-	// Written in DTSTART's timezone, the form Google itself stores.
-	exdate := ical.NewProp(ical.PropExceptionDates)
-	switch tzid := master.Props.Get(ical.PropDateTimeStart).Params.Get(ical.PropTimezoneID); {
-	case isAllDay(me):
-		exdate.SetDate(occStart)
-	case tzid != "":
-		tz, err := time.LoadLocation(tzid)
-		if err != nil {
+	allDay := isAllDay(me)
+	var tz *time.Location
+	if tzid := master.Props.Get(ical.PropDateTimeStart).Params.Get(ical.PropTimezoneID); tzid != "" && !allDay {
+		if tz, err = time.LoadLocation(tzid); err != nil {
 			return fmt.Errorf("loading DTSTART timezone %q for event %q: %w", tzid, uid, err)
 		}
-		exdate.SetDateTime(occStart.In(tz))
-	default:
-		exdate.SetDateTime(occStart.UTC())
 	}
-	master.Props.Add(exdate)
-	master.Props.SetDateTime(ical.PropDateTimeStamp, time.Now().UTC())
+	start, err := me.DateTimeStart(loc)
+	if err != nil {
+		return fmt.Errorf("parsing start time for event %q: %w", uid, err)
+	}
+	end, err := me.DateTimeEnd(loc)
+	if err != nil {
+		return fmt.Errorf("parsing end time for event %q: %w", uid, err)
+	}
+
+	now := time.Now().UTC()
+	master.Props.Add(occurrenceProp(ical.PropExceptionDates, occStart, allDay, tz))
+	master.Props.SetDateTime(ical.PropDateTimeStamp, now)
 	// Google silently drops a PUT to an event it created unless SEQUENCE rises.
 	seq := 0
 	if p := master.Props.Get(ical.PropSequence); p != nil {
@@ -397,6 +419,18 @@ func excludeOccurrence(calObj *ical.Calendar, uid string, occStart time.Time, lo
 	seqProp := ical.NewProp(ical.PropSequence)
 	seqProp.Value = strconv.Itoa(seq + 1)
 	master.Props.Set(seqProp)
+
+	cancelled := ical.NewComponent(ical.CompEvent)
+	cancelled.Props.SetText(ical.PropUID, uid)
+	cancelled.Props.SetDateTime(ical.PropDateTimeStamp, now)
+	cancelled.Props.Set(occurrenceProp(ical.PropRecurrenceID, occStart, allDay, tz))
+	cancelled.Props.Set(occurrenceProp(ical.PropDateTimeStart, occStart, allDay, tz))
+	cancelled.Props.Set(occurrenceProp(ical.PropDateTimeEnd, occStart.Add(end.Sub(start)), allDay, tz))
+	cancelled.Props.SetText(ical.PropStatus, string(ical.EventCancelled))
+	if summary, err := master.Props.Text(ical.PropSummary); err == nil {
+		cancelled.Props.SetText(ical.PropSummary, summary)
+	}
+	cancelled.Props.Set(seqProp)
 
 	kept := calObj.Children[:0]
 	for _, child := range calObj.Children {
@@ -410,8 +444,37 @@ func excludeOccurrence(calObj *ical.Calendar, uid string, occStart time.Time, lo
 		}
 		kept = append(kept, child)
 	}
-	calObj.Children = kept
+	calObj.Children = append(kept, cancelled)
 	return nil
+}
+
+// occurrenceGone reports whether the series no longer shows the occurrence
+// at occStart: it is excluded by EXDATE, or replaced by a cancelled override.
+func occurrenceGone(calObj *ical.Calendar, uid string, occStart time.Time, loc *time.Location) (bool, error) {
+	for _, child := range calObj.Children {
+		if child.Name != ical.CompEvent {
+			continue
+		}
+		childUID, _ := child.Props.Text(ical.PropUID)
+		rid := child.Props.Get(ical.PropRecurrenceID)
+		if childUID != uid || rid == nil {
+			continue
+		}
+		if t, err := rid.DateTime(loc); err == nil && t.Equal(occStart) {
+			status, _ := (&ical.Event{Component: child}).Status()
+			return status == ical.EventCancelled, nil
+		}
+	}
+
+	master, err := findMasterComponent(calObj, uid)
+	if err != nil {
+		return false, err
+	}
+	set, err := (&ical.Event{Component: master}).RecurrenceSet(loc)
+	if err != nil {
+		return false, fmt.Errorf("expanding recurrence for event %q: %w", uid, err)
+	}
+	return set == nil || len(set.Between(occStart, occStart, true)) == 0, nil
 }
 
 // PrepareDelete fetches the event named by id so its summary can be shown
@@ -491,15 +554,11 @@ func (p *DeletePlan) verifyOccurrenceGone(ctx context.Context, client *caldav.Cl
 	if err != nil {
 		return fmt.Errorf("re-reading event after deleting occurrence: %w", err)
 	}
-	master, err := findMasterComponent(obj.Data, p.uid)
+	gone, err := occurrenceGone(obj.Data, p.uid, p.occStart, p.loc)
 	if err != nil {
 		return err
 	}
-	set, err := (&ical.Event{Component: master}).RecurrenceSet(p.loc)
-	if err != nil {
-		return fmt.Errorf("expanding recurrence after deleting occurrence: %w", err)
-	}
-	if set != nil && len(set.Between(p.occStart, p.occStart, true)) > 0 {
+	if !gone {
 		return fmt.Errorf("calendar %q accepted the write but still has the occurrence at %s",
 			p.calendarID, p.occStart.Format(time.RFC3339))
 	}
